@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conversor de mídia</title>
+<style>
+  :root {
+    --bg: #eef1f4; --panel: #ffffff; --ink: #101820; --muted: #5b6672; --line: #d5dbe1;
+    --accent: #2f4bff; --ok: #1b7f4b; --warn: #a8610a; --err: #b42318;
+    --ok-bg: #e3f4ea; --warn-bg: #fdf0dc; --err-bg: #fde8e6; --info-bg: #e4e8ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f151b; --panel: #172029; --ink: #e8edf2; --muted: #93a0ad; --line: #2a3541;
+      --accent: #7f93ff; --ok: #5fd08f; --warn: #f0b45a; --err: #ff8b80;
+      --ok-bg: #143324; --warn-bg: #3a2a10; --err-bg: #3d1a17; --info-bg: #1f2650; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 40px 20px 64px; }
+  h1 { font-size: 2rem; margin: 0 0 4px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); margin: 0 0 32px; max-width: 60ch; }
+  .grid { display: grid; grid-template-columns: 360px 1fr; gap: 24px; align-items: start; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; }
+  h2 { font-size: 1.05rem; margin: 0 0 16px; }
+  label { display: block; font-size: .9rem; font-weight: 600; margin: 16px 0 6px; }
+  input, select { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--ink); font: inherit; }
+  input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+  button { font: inherit; font-weight: 600; cursor: pointer; border: 0; border-radius: 6px;
+    background: var(--accent); color: #fff; padding: 11px 16px; width: 100%; margin-top: 22px; }
+  @media (prefers-color-scheme: dark) { button { color: #0f151b; } }
+  button:disabled { opacity: .55; cursor: progress; }
+  .msg { margin-top: 14px; font-size: .9rem; min-height: 1.3em; }
+  .msg.err { color: var(--err); }
+  .msg code { font-size: .8rem; word-break: break-all; }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+  th { text-align: left; color: var(--muted); font-weight: 600; padding: 0 8px 8px 0; border-bottom: 1px solid var(--line); }
+  td { padding: 12px 8px 12px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  .name { font-weight: 600; word-break: break-all; }
+  .id { color: var(--muted); font-size: .78rem; word-break: break-all; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: .8rem; font-weight: 600; }
+  .PENDENTE { background: var(--info-bg); color: var(--accent); }
+  .PROCESSANDO { background: var(--warn-bg); color: var(--warn); }
+  .CONCLUIDO { background: var(--ok-bg); color: var(--ok); }
+  .ERRO { background: var(--err-bg); color: var(--err); }
+  a { color: var(--accent); }
+  .empty { color: var(--muted); margin: 8px 0; }
+  .lookup { display: flex; gap: 8px; margin-top: 20px; }
+  .lookup button { width: auto; margin: 0; padding: 10px 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Conversor de mídia</h1>
+  <p class="sub">Envie um vídeo, áudio ou imagem, escolha o formato de destino e receba o link por e-mail quando a conversão terminar.</p>
+
+  <div class="grid">
+    <section>
+      <h2>Novo pedido</h2>
+      <form id="form">
+        <label for="file">Arquivo</label>
+        <input id="file" type="file" required>
+        <label for="target">Converter para</label>
+        <select id="target" required disabled><option value="">Escolha um arquivo primeiro</option></select>
+        <label for="email">E-mail para notificação</label>
+        <input id="email" type="email" placeholder="voce@exemplo.com" required>
+        <button id="submit" type="submit">Enviar para conversão</button>
+        <div class="msg" id="msg" role="status" aria-live="polite"></div>
+      </form>
+    </section>
+
+    <section>
+      <h2>Acompanhar pedidos</h2>
+      <div id="list"></div>
+      <form class="lookup" id="lookup">
+        <input id="lookupId" placeholder="Consultar por jobId" aria-label="jobId">
+        <button type="submit">Consultar</button>
+      </form>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const LABEL = { PENDENTE: "Pendente", PROCESSANDO: "Processando", CONCLUIDO: "Concluído", ERRO: "Erro" };
+const store = {
+  get: () => { try { return JSON.parse(localStorage.getItem("jobs") || "[]"); } catch { return []; } },
+  set: (v) => localStorage.setItem("jobs", JSON.stringify(v.slice(0, 30))),
+};
+let formats = { sources: {}, targets: {} };
+let jobs = {};
+
+const NOMES = { "docx": "DOCX (imagem no Word)", "docx-ocr": "DOCX (texto via OCR)" };
+const nome = (t) => NOMES[t] || t.toUpperCase();
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const extOf = (n) => { const e = n.split(".").pop().toLowerCase(); return e === "jpeg" ? "jpg" : e; };
+const typeOf = (ext) => Object.keys(formats.sources).find((t) => formats.sources[t].includes(ext));
+
+fetch("/api/formats").then((r) => r.json()).then((f) => (formats = f));
+
+$("file").addEventListener("change", () => {
+  const sel = $("target"), f = $("file").files[0];
+  if (!f) return;
+  const ext = extOf(f.name), type = typeOf(ext);
+  if (!type) { sel.disabled = true; sel.innerHTML = '<option value="">Formato não suportado</option>'; return; }
+  sel.disabled = false;
+  sel.innerHTML = formats.targets[type].filter((t) => t !== ext)
+    .map((t) => `<option value="${t}">${nome(t)}</option>`).join("");
+});
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msg = $("msg"), btn = $("submit");
+  msg.className = "msg"; msg.textContent = "";
+  const fd = new FormData();
+  fd.append("file", $("file").files[0]);
+  fd.append("targetFormat", $("target").value);
+  fd.append("email", $("email").value);
+  btn.disabled = true; btn.textContent = "Enviando arquivo…";
+  try {
+    const r = await fetch("/api/jobs", { method: "POST", body: fd });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || "Erro ao enviar.");
+    msg.innerHTML = `Pedido aceito. Código: <code>${esc(data.jobId)}</code>`;
+    store.set([data.jobId, ...store.get().filter((i) => i !== data.jobId)]);
+    $("form").reset(); $("target").disabled = true;
+    $("target").innerHTML = '<option value="">Escolha um arquivo primeiro</option>';
+    refresh();
+  } catch (err) {
+    msg.className = "msg err"; msg.textContent = err.message;
+  } finally {
+    btn.disabled = false; btn.textContent = "Enviar para conversão";
+  }
+});
+
+$("lookup").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const id = $("lookupId").value.trim();
+  if (!id) return;
+  store.set([id, ...store.get().filter((i) => i !== id)]);
+  $("lookupId").value = ""; refresh();
+});
+
+function render() {
+  const ids = store.get();
+  if (!ids.length) { $("list").innerHTML = '<p class="empty">Nenhum pedido ainda. Envie um arquivo para começar.</p>'; return; }
+  const rows = ids.map((id) => {
+    const j = jobs[id];
+    if (!j) return `<tr><td colspan="3"><span class="id">${esc(id)}</span></td></tr>`;
+    if (j.notFound) return `<tr><td colspan="3"><span class="id">${esc(id)}</span> — não encontrado</td></tr>`;
+    let action = "";
+    if (j.status === "CONCLUIDO") action = `<a href="${esc(j.resultUrl)}" target="_blank" rel="noopener">Baixar arquivo</a>`;
+    if (j.status === "ERRO") action = `<span class="id">${esc(j.error)}</span>`;
+    if (j.status === "PROCESSANDO" || j.status === "PENDENTE") action = j.attempt > 1 ? `<span class="id">tentativa ${j.attempt}</span>` : "";
+    return `<tr>
+      <td><div class="name">${esc(j.originalName)}</div><div class="id">${esc(j.jobId)}</div></td>
+      <td>${esc(j.sourceFormat.toUpperCase())} → ${esc(nome(j.targetFormat))}</td>
+      <td><span class="badge ${j.status}">${LABEL[j.status]}</span><div>${action}</div></td></tr>`;
+  }).join("");
+  $("list").innerHTML = `<table><thead><tr><th>Arquivo</th><th>Conversão</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+async function refresh() {
+  await Promise.all(store.get().map(async (id) => {
+    if (jobs[id] && ["CONCLUIDO", "ERRO"].includes(jobs[id].status)) return;
+    try {
+      const r = await fetch(`/api/jobs/${encodeURIComponent(id)}`);
+      jobs[id] = r.ok ? await r.json() : { notFound: true };
+    } catch { /* API indisponível: tenta de novo no próximo ciclo */ }
+  }));
+  render();
+}
+render(); refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

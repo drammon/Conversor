@@ -1,0 +1,88 @@
+x-env: &env
+  RABBIT_URL: amqp://guest:guest@rabbitmq:5672/
+  DATABASE_URL: postgresql://media:media@postgres:5432/media
+  MINIO_ENDPOINT: minio:9000
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+  PUBLIC_MINIO_URL: ${PUBLIC_MINIO_URL:-http://localhost:9000}
+  MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}
+
+x-deps: &deps
+  rabbitmq: { condition: service_healthy }
+  postgres: { condition: service_healthy }
+  minio: { condition: service_started }
+
+services:
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports: ["5672:5672", "15672:15672"]   # painel: http://localhost:15672 (guest/guest)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: media
+      POSTGRES_PASSWORD: media
+      POSTGRES_DB: media
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U media -d media"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    # minio/minio saiu do Docker Hub em set/2026; pgsty/silo é um fork compatível (mesmas variáveis e portas)
+    image: pgsty/silo:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports: ["9000:9000", "9001:9001"]      # console: http://localhost:9001
+    volumes: [miniodata:/data]
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["8025:8025", "1025:1025"]      # caixa de entrada: http://localhost:8025
+
+  api:
+    build: { context: ., dockerfile: api/Dockerfile }
+    environment: { <<: *env }
+    depends_on: *deps
+    ports: ["8000:8000"]
+    restart: unless-stopped
+
+  worker:
+    build: { context: ., dockerfile: worker/Dockerfile }
+    environment:
+      <<: *env
+      WORKER_EXTRA_DELAY: ${WORKER_EXTRA_DELAY:-0}
+    depends_on: *deps
+    deploy:
+      replicas: ${WORKER_REPLICAS:-2}
+    restart: unless-stopped
+
+  notifier:
+    build: { context: ., dockerfile: notifier/Dockerfile }
+    environment:
+      <<: *env
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      MAIL_FROM: conversor@exemplo.com
+    depends_on: *deps
+    restart: unless-stopped
+
+  frontend:
+    build: { context: ., dockerfile: frontend/Dockerfile }
+    depends_on: [api]
+    ports: ["8080:80"]                     # app: http://localhost:8080
+
+volumes:
+  pgdata:
+  miniodata:
