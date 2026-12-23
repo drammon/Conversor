@@ -83,6 +83,10 @@ services:
     depends_on: [api]
     ports: ["8080:80"]                     # app: http://localhost:8080
 
+  tests:                                   # não sobe no 'up': docker compose run --rm tests
+    build: { context: ., dockerfile: tests/Dockerfile }
+    profiles: [test]
+
 volumes:
   pgdata:
   miniodata:

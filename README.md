@@ -67,6 +67,18 @@ A mensagem não recebeu ack, então volta para a fila e outro worker a processa
 **Testar a DLQ:** envie um arquivo corrompido (ex.: `head -c 1000 /dev/urandom > falso.mp4`) → 3 tentativas
 → mensagem em `conversao.dlq` (painel do RabbitMQ), job `ERRO`, origem preservada em `uploads`.
 
+## Testes automatizados
+
+```bash
+docker compose run --rm --build tests
+```
+Rodam em container (não precisam de Python local nem dos serviços no ar): RabbitMQ, Postgres e MinIO
+são substituídos por dublês que registram a ordem das chamadas.
+- `tests/test_publisher.py`: API (validação, contrato da mensagem, ordem MinIO → banco → fila, 503 com broker fora)
+  e `common/mq.py` (mensagem persistente, topologia com DLQ e prioridade).
+- `tests/test_consumer.py`: worker (ack só no fim, retentativa com `attempt+1`, DLQ na última tentativa,
+  idempotência, limpeza da origem, conversão real PNG→JPG) e notificador (e-mail único, retentativa, DLQ).
+
 ## Estrutura
 
 ```
@@ -77,6 +89,7 @@ common/     contrato: config, formatos, topologia do RabbitMQ, acesso ao banco/M
 frontend/   página estática + nginx (proxy /api)
 db/         schema SQL
 scripts/    amostras e benchmark
+tests/      testes do publisher e dos consumers (pytest)
 ```
 
 ## Contrato das mensagens
