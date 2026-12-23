@@ -10,4 +10,6 @@ COPY api ./api
 COPY worker ./worker
 COPY notifier ./notifier
 COPY tests ./tests
+COPY docker-compose.yml ./
+COPY haproxy ./haproxy
 CMD ["python", "-m", "pytest", "-v", "tests"]

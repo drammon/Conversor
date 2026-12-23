@@ -2,7 +2,7 @@
 # Uso: scripts/benchmark.sh <N pedidos> <arquivo> <formato destino>
 # Ex.: scripts/benchmark.sh 10 samples/video.mp4 avi
 # Rode com 1 worker e depois com N (docker compose up -d --scale worker=N) e compare os tempos.
-API=${API:-http://localhost:8000}
+API=${API:-http://localhost:8080}   # entra pelo HAProxy, como o usuário
 N=${1:-10}; FILE=${2:-samples/video.mp4}; TARGET=${3:-avi}
 IDS=(); START=$(date +%s)
 for i in $(seq 1 "$N"); do

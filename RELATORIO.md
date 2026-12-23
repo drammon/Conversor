@@ -7,8 +7,9 @@
 
 ```mermaid
 flowchart LR
-  U[Usuário] --> F[Frontend nginx]
-  F -->|HTTP| A[API de ingestão]
+  U[Usuário] -->|HTTP :8080| H[HAProxy]
+  H --> F[Frontend nginx]
+  H -->|round-robin| A[API de ingestão x3]
   A -->|1 PUT origem| M[(MinIO uploads / converted)]
   A -->|2 INSERT PENDENTE| D[(PostgreSQL)]
   A -->|3 publish| Q{{RabbitMQ fila conversao}}

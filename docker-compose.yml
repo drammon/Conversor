@@ -12,6 +12,13 @@ x-deps: &deps
   postgres: { condition: service_healthy }
   minio: { condition: service_started }
 
+# Instâncias da API: mesmo código e mesma imagem; só INSTANCE_ID e INSTANCE_COLOR mudam.
+# Nenhuma expõe porta: o único acesso é pelo HAProxy.
+x-api: &api
+  build: { context: ., dockerfile: api/Dockerfile }
+  depends_on: *deps
+  restart: unless-stopped
+
 services:
   rabbitmq:
     image: rabbitmq:3.13-management
@@ -51,11 +58,28 @@ services:
     image: axllent/mailpit:latest
     ports: ["8025:8025", "1025:1025"]      # caixa de entrada: http://localhost:8025
 
-  api:
-    build: { context: ., dockerfile: api/Dockerfile }
-    environment: { <<: *env }
-    depends_on: *deps
-    ports: ["8000:8000"]
+  api-01:
+    <<: *api
+    environment: { <<: *env, INSTANCE_ID: api-01, INSTANCE_COLOR: "#1d4ed8" }   # azul
+
+  api-02:
+    <<: *api
+    environment: { <<: *env, INSTANCE_ID: api-02, INSTANCE_COLOR: "#15803d" }   # verde
+
+  api-03:
+    <<: *api
+    environment: { <<: *env, INSTANCE_ID: api-03, INSTANCE_COLOR: "#c2410c" }   # laranja
+
+  api-04:                                  # teste de escala: docker compose --profile escala up -d api-04
+    <<: *api
+    environment: { <<: *env, INSTANCE_ID: api-04, INSTANCE_COLOR: "#7e22ce" }   # roxo
+    profiles: [escala]
+
+  haproxy:
+    image: haproxy:3.0-alpine
+    volumes: ["./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+    ports: ["8080:8080"]                   # ÚNICO ponto de entrada: app, API, Swagger e /haproxy-stats
+    depends_on: [frontend]
     restart: unless-stopped
 
   worker:
@@ -80,8 +104,7 @@ services:
 
   frontend:
     build: { context: ., dockerfile: frontend/Dockerfile }
-    depends_on: [api]
-    ports: ["8080:80"]                     # app: http://localhost:8080
+    restart: unless-stopped                # sem porta própria: atendido pelo HAProxy
 
   tests:                                   # não sobe no 'up': docker compose run --rm tests
     build: { context: ., dockerfile: tests/Dockerfile }

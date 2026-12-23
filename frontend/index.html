@@ -51,12 +51,16 @@
   .empty { color: var(--muted); margin: 8px 0; }
   .lookup { display: flex; gap: 8px; margin-top: 20px; }
   .lookup button { width: auto; margin: 0; padding: 10px 14px; }
+  .lb { color: var(--muted); font-size: .9rem; margin: -20px 0 28px; }
+  .lb strong { color: var(--ink); font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
 <main>
   <h1>Conversor de mídia</h1>
   <p class="sub">Envie um vídeo, áudio ou imagem, escolha o formato de destino e receba o link por e-mail quando a conversão terminar.</p>
+  <p class="lb" aria-live="polite">Última resposta da API atendida por <strong id="servedBy">…</strong> ·
+    <a href="/api/instancia">ver o balanceamento</a></p>
 
   <div class="grid">
     <section>
@@ -100,7 +104,15 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const extOf = (n) => { const e = n.split(".").pop().toLowerCase(); return e === "jpeg" ? "jpg" : e; };
 const typeOf = (ext) => Object.keys(formats.sources).find((t) => formats.sources[t].includes(ext));
 
-fetch("/api/formats").then((r) => r.json()).then((f) => (formats = f));
+// Toda chamada passa pelo HAProxy; o cabeçalho X-Served-By diz qual instância respondeu.
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  const who = r.headers.get("X-Served-By");
+  if (who) $("servedBy").textContent = who;
+  return r;
+}
+
+api("/api/formats").then((r) => r.json()).then((f) => (formats = f));
 
 $("file").addEventListener("change", () => {
   const sel = $("target"), f = $("file").files[0];
@@ -122,10 +134,11 @@ $("form").addEventListener("submit", async (e) => {
   fd.append("email", $("email").value);
   btn.disabled = true; btn.textContent = "Enviando arquivo…";
   try {
-    const r = await fetch("/api/jobs", { method: "POST", body: fd });
+    const r = await api("/api/jobs", { method: "POST", body: fd });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || "Erro ao enviar.");
-    msg.innerHTML = `Pedido aceito. Código: <code>${esc(data.jobId)}</code>`;
+    const who = r.headers.get("X-Served-By");
+    msg.innerHTML = `Pedido aceito${who ? ` por <strong>${esc(who)}</strong>` : ""}. Código: <code>${esc(data.jobId)}</code>`;
     store.set([data.jobId, ...store.get().filter((i) => i !== data.jobId)]);
     $("form").reset(); $("target").disabled = true;
     $("target").innerHTML = '<option value="">Escolha um arquivo primeiro</option>';
@@ -168,7 +181,7 @@ async function refresh() {
   await Promise.all(store.get().map(async (id) => {
     if (jobs[id] && ["CONCLUIDO", "ERRO"].includes(jobs[id].status)) return;
     try {
-      const r = await fetch(`/api/jobs/${encodeURIComponent(id)}`);
+      const r = await api(`/api/jobs/${encodeURIComponent(id)}`);
       jobs[id] = r.ok ? await r.json() : { notFound: true };
     } catch { /* API indisponível: tenta de novo no próximo ciclo */ }
   }));

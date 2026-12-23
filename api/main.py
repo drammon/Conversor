@@ -1,18 +1,55 @@
-"""API de Ingestão (Producer). Não converte nada: grava, registra, publica e responde."""
+"""API de Ingestão (Producer). Não converte nada: grava, registra, publica e responde.
+
+Roda em várias instâncias atrás do HAProxy. Ela não guarda estado próprio (tudo fica no
+Postgres, no MinIO e no RabbitMQ), então qualquer instância atende qualquer requisição.
+"""
+import html
 import mimetypes
 import re
+import socket
+import threading
 import uuid
+import zlib
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse
 
 from common import db, mq, storage
-from common.config import BUCKET_UPLOADS, MINIO_ENDPOINT
+from common.config import BUCKET_UPLOADS, MINIO_ENDPOINT, env
 from common.formats import PRIORITY, SOURCES, TARGETS, detect_type, normalize
 
 app = FastAPI(title="Conversor de Mídia - API de Ingestão")
 s3 = storage.client()
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# ---- identidade da instância (vem do ambiente, nunca fixa no código) ----
+HOSTNAME = socket.gethostname()
+PALETTE = ["#1d4ed8", "#15803d", "#c2410c", "#7e22ce", "#be123c", "#0f766e"]
+
+
+def color_for(instance_id: str) -> str:
+    """Cor padrão derivada do id, para quando INSTANCE_COLOR não for definida."""
+    return PALETTE[zlib.crc32(instance_id.encode()) % len(PALETTE)]
+
+
+INSTANCE_ID = env("INSTANCE_ID") or HOSTNAME
+INSTANCE_COLOR = env("INSTANCE_COLOR") or color_for(INSTANCE_ID)
+
+# contador em memória, de propósito: cada instância tem o seu (ver README, "sessões")
+_served = 0
+_served_lock = threading.Lock()
+
+
+@app.middleware("http")
+async def served_by(request: Request, call_next):
+    """Toda resposta diz qual instância a atendeu (verificável com curl -I)."""
+    global _served
+    with _served_lock:
+        _served += 1
+    response = await call_next(request)
+    response.headers["X-Served-By"] = INSTANCE_ID
+    return response
 
 
 def to_dict(j: dict) -> dict:
@@ -32,9 +69,43 @@ def startup():
     storage.ensure_buckets(s3)
 
 
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])   # HEAD: curl -I
 def health():
-    return {"ok": True}
+    """Consultada pelo HAProxy a cada 2 s para tirar do rodízio instâncias fora do ar."""
+    return {"ok": True, "instance": INSTANCE_ID}
+
+
+@app.api_route("/api/instancia", methods=["GET", "HEAD"], response_class=HTMLResponse)
+def instancia():
+    """Página de demonstração do balanceamento: uma requisição por recarga, então o
+    rodízio do round-robin aparece limpo (a página do conversor faz várias chamadas)."""
+    now = datetime.now().strftime("%H:%M:%S")
+    e = html.escape
+    page = f"""<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,"><title>Respondido por {e(INSTANCE_ID)}</title>
+<style>
+  body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; background: {e(INSTANCE_COLOR)};
+         color: #fff; font: 18px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }}
+  main {{ text-align: center; padding: 24px; }}
+  p.label {{ margin: 0; font-size: 1.2rem; opacity: .85; }}
+  h1 {{ margin: 0 0 24px; font-size: clamp(3rem, 12vw, 7rem); letter-spacing: -0.03em; }}
+  dl {{ display: inline-grid; grid-template-columns: auto auto; gap: 6px 16px; text-align: left; margin: 0; }}
+  dt {{ opacity: .8; }} dd {{ margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }}
+  a {{ color: #fff; }}
+</style></head>
+<body><main>
+  <p class="label">Respondido por</p>
+  <h1>{e(INSTANCE_ID)}</h1>
+  <dl>
+    <dt>Hostname (container)</dt><dd>{e(HOSTNAME)}</dd>
+    <dt>Horário da resposta</dt><dd>{now}</dd>
+    <dt>Requisições atendidas por esta instância</dt><dd>{_served}</dd>
+  </dl>
+  <p><a href="/">Abrir o conversor</a></p>
+</main></body></html>"""
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/formats")
