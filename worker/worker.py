@@ -54,6 +54,15 @@ def process(msg: dict) -> tuple:
     return result_key, storage.public_url(result_key)
 
 
+def remove_source(job_id: str, source_url: str):
+    """Remove a origem do bucket uploads. Idempotente: se já foi removida, o MinIO não reclama."""
+    bucket, key = storage.parse_url(source_url)
+    try:
+        s3.remove_object(bucket, key)
+    except Exception as exc:
+        log(f"aviso: não removeu origem de {job_id}: {exc}")
+
+
 def handle(conn, ch, method, body):
     def on_conn(fn):  # operações de canal precisam rodar na thread da conexão
         conn.add_callback_threadsafe(fn)
@@ -73,8 +82,10 @@ def handle(conn, ch, method, body):
     if job is None:
         existing = db.get_job(job_id)
         if existing and existing["status"] == "CONCLUIDO":
-            # já convertido (ex.: worker morreu entre gravar e dar ack): reenvia só o evento
-            log(f"{job_id} já concluído; reemitindo evento")
+            # já convertido (ex.: worker morreu entre gravar e dar ack): conclui a limpeza
+            # que pode ter ficado pela metade e reenvia o evento
+            log(f"{job_id} já concluído; removendo origem e reemitindo evento")
+            remove_source(job_id, msg["sourceUrl"])
             ev = finished_event(existing, "CONCLUIDO")
             on_conn(lambda: mq.publish_json(ch, mq.EVENTS_EXCHANGE, mq.EVENT_KEY, ev))
         else:
@@ -107,11 +118,7 @@ def handle(conn, ch, method, body):
         return
 
     # só remove a origem DEPOIS de confirmar a gravação do resultado
-    bucket, key = storage.parse_url(msg["sourceUrl"])
-    try:
-        s3.remove_object(bucket, key)
-    except Exception as exc:
-        log(f"aviso: não removeu origem de {job_id}: {exc}")
+    remove_source(job_id, msg["sourceUrl"])
 
     done = {**job, "result_url": result_url}
     ev = finished_event(done, "CONCLUIDO")
